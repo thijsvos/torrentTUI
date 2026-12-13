@@ -907,7 +907,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1779,7 +1779,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.20",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-link 0.2.1",
 ]
 
@@ -1975,7 +1975,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
- "walkdir",
+ "walkdir 2.5.1",
  "windows",
 ]
 
@@ -2467,7 +2467,7 @@ dependencies = [
  "log",
  "mio",
  "notify-types",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-sys 0.60.2",
 ]
 
@@ -3924,7 +3924,7 @@ dependencies = [
  "parking_lot",
  "rustix",
  "signal-hook",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4250,7 +4250,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "url",
- "walkdir",
+ "walkdir 3.1.0",
  "windows-sys 0.101.0",
 ]
 
@@ -4547,6 +4547,18 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6897e18abc193f58aec41069822e567ed64bd0a906f9fcf8165cc6e64c0f4ed7"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
