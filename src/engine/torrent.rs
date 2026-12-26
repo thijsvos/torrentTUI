@@ -16,6 +16,7 @@
 //! or a persisted previous session — paused it.
 
 use crate::config::Config;
+use crate::engine::compression;
 use crate::engine::health_capture::HealthCapture;
 use crate::engine::leftovers::{self, FileFacts, Leftovers};
 use crate::engine::watch;
@@ -2010,7 +2011,8 @@ async fn report_op_error(
 /// Create/Modify, and an add already in flight is holding the file's bytes in
 /// memory anyway. The trade-off is that this is best-effort: a crash between
 /// the delete and the walk leaves the file behind.
-/// The leftover rule's view of a torrent's files, in librqbit's file order.
+/// A torrent's files as the leftover and compression rules see them, in
+/// librqbit's file order.
 fn file_facts(infos: &librqbit::FileInfos, progress: &[u64]) -> Vec<FileFacts> {
     infos
         .iter()
@@ -2042,6 +2044,78 @@ fn leftovers_of(handle: &ManagedTorrentHandle) -> Option<Leftovers> {
         })
         .ok()
         .filter(|l| !l.files.is_empty())
+}
+
+/// The files of every unfinished torrent not yet in `done`, as
+/// `(output folder, relative paths)`, for [`compression::clear`]; adds
+/// those torrents to `done` and drops the ones that are gone. Reading the
+/// session, rather than hooking each way to add a torrent, also covers the
+/// watch folder, the HTTP API and torrents restored at launch.
+///
+/// A torrent still checking its files is left for a later call: what it
+/// already has is not known yet. So is a finished one, which counts again
+/// if more of its files are selected.
+fn files_to_uncompress(
+    session: &Session,
+    done: &mut HashSet<Id20>,
+) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let handles: Vec<ManagedTorrentHandle> =
+        session.with_torrents(|torrents| torrents.map(|(_, h)| h.clone()).collect());
+    let present: HashSet<Id20> = handles.iter().map(|h| h.info_hash()).collect();
+    done.retain(|hash| present.contains(hash));
+
+    let mut found = Vec::new();
+    for handle in handles {
+        let hash = handle.info_hash();
+        if done.contains(&hash) {
+            continue;
+        }
+        let stats = handle.stats();
+        let checked = matches!(
+            stats.state,
+            TorrentStatsState::Live | TorrentStatsState::Paused
+        );
+        if !checked || stats.finished {
+            continue;
+        }
+        let files = handle.with_metadata(|meta| {
+            file_facts(&meta.file_infos, &stats.file_progress)
+                .into_iter()
+                .zip(meta.file_infos.iter())
+                .filter(|(facts, _)| compression::wants_clearing(*facts))
+                .map(|(_, info)| info.relative_filename.clone())
+                .collect::<Vec<_>>()
+        });
+        if let Ok(files) = files {
+            done.insert(hash);
+            found.push((handle.output_folder().to_path_buf(), files));
+        }
+    }
+    found
+}
+
+/// Turn NTFS compression off on the files of torrents that started
+/// downloading since the last call (see [`compression`]), off the engine loop.
+fn spawn_uncompress(session: &Session, done: &mut HashSet<Id20>) {
+    let batch = files_to_uncompress(session, done);
+    if batch.is_empty() {
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        for (root, files) in batch {
+            let outcome = compression::clear(&root, &files);
+            if outcome.cleared > 0 {
+                tracing::info!(
+                    "turned NTFS compression off on {} file(s) in {}",
+                    outcome.cleared,
+                    root.display()
+                );
+            }
+            for e in outcome.errors {
+                tracing::warn!("could not turn NTFS compression off: {e}");
+            }
+        }
+    });
 }
 
 /// Remove what is left of unselected files after "Keep files" deletes, off
@@ -2369,6 +2443,9 @@ pub async fn run_engine(
     // Counts state ticks so the network push and the capture sweep run on
     // every `NETWORK_PUSH_EVERY_TICKS`th one.
     let mut ticks_since_network_push: u32 = 0;
+
+    // Torrents whose files have been through `spawn_uncompress`.
+    let mut uncompressed: HashSet<Id20> = HashSet::new();
 
     /// Build the latest per-torrent snapshot and broadcast it to the UI. Also
     /// fires completion notifications and prunes the finished-set of torrents
@@ -2729,6 +2806,9 @@ pub async fn run_engine(
                     // Forget tracker records for torrents that are gone, so a
                     // long session with churn does not grow the capture.
                     engine.capture.retain_hashes(&engine.all_hashes());
+                    if cfg!(windows) {
+                        spawn_uncompress(engine.session(), &mut uncompressed);
+                    }
                 }
             }
         }
@@ -3364,6 +3444,25 @@ mod tests {
         t
     }
 
+    /// A session with the app's own options, and every part that reaches the
+    /// network turned off: these tests need no peer, and CI must not depend on
+    /// finding one.
+    async fn offline_session(dir: &Path, downloads: &Path) -> Arc<Session> {
+        let plan = NetworkPlan {
+            dht: false,
+            listen_port: None,
+            upnp: false,
+            disable_lsd: true,
+            proxy_url: None,
+            blocklist_url: None,
+            bind_interface: None,
+        };
+        let opts = build_session_opts(&plan, LimitsConfig::default(), dir.join("session"));
+        Session::new_with_opts(downloads.to_path_buf(), opts)
+            .await
+            .unwrap()
+    }
+
     /// On Windows a download's file has to be marked sparse before it grows,
     /// or NTFS zero-fills everything ahead of each write. librqbit fetches a
     /// file's *last* piece right after its first, so the second write lands at
@@ -3383,22 +3482,7 @@ mod tests {
         let downloads = dir.path().join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
 
-        // The app's own session options, with every part that reaches the
-        // network turned off: nothing here needs a peer, and CI must not
-        // depend on finding one.
-        let plan = NetworkPlan {
-            dht: false,
-            listen_port: None,
-            upnp: false,
-            disable_lsd: true,
-            proxy_url: None,
-            blocklist_url: None,
-            bind_interface: None,
-        };
-        let opts = build_session_opts(&plan, LimitsConfig::default(), dir.path().join("session"));
-        let session = Session::new_with_opts(downloads.clone(), opts)
-            .await
-            .unwrap();
+        let session = offline_session(dir.path(), &downloads).await;
         // The options `add_torrent` passes.
         let response = session
             .add_torrent(
@@ -3478,19 +3562,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let downloads = dir.path().join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
-        let plan = NetworkPlan {
-            dht: false,
-            listen_port: None,
-            upnp: false,
-            disable_lsd: true,
-            proxy_url: None,
-            blocklist_url: None,
-            bind_interface: None,
-        };
-        let opts = build_session_opts(&plan, LimitsConfig::default(), dir.path().join("session"));
-        let session = Session::new_with_opts(downloads.clone(), opts)
-            .await
-            .unwrap();
+        let session = offline_session(dir.path(), &downloads).await;
         let files = [
             ("S01/e01.mkv", 3 << 20),
             ("S01/e02.mkv", 2 << 20),
@@ -3543,6 +3615,67 @@ mod tests {
         assert!(!root.join("S01/e02.mkv").exists());
         assert!(!root.join("S02").exists(), "the emptied folder goes");
         assert!(root.is_dir(), "the torrent's own folder stays");
+
+        session.stop().await;
+    }
+
+    /// #109: in an NTFS-compressed folder, whatever a torrent writes is
+    /// charged against free space twice. Every file it may write to is picked
+    /// once, the unselected ones included (boundary pieces land in them), and
+    /// on Windows comes out uncompressed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_downloading_torrents_files_are_uncompressed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("compact")
+            .arg("/c")
+            .arg(&downloads)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+        let session = offline_session(dir.path(), &downloads).await;
+        let response = session
+            .add_torrent(
+                AddTorrent::from_bytes(multi_file_torrent(
+                    "Show",
+                    &[("S01/e01.mkv", 3 << 20), ("S01/e02.mkv", 2 << 20)],
+                )),
+                Some(AddTorrentOptions {
+                    overwrite: true,
+                    only_files: Some(vec![0]),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let (_, handle, _) = added_handle(response).unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            handle.wait_until_initialized(),
+        )
+        .await
+        .expect("the torrent never finished initializing")
+        .unwrap();
+
+        let mut done = HashSet::new();
+        let batch = files_to_uncompress(&session, &mut done);
+        let files = vec![PathBuf::from("S01/e01.mkv"), PathBuf::from("S01/e02.mkv")];
+        assert_eq!(batch, vec![(handle.output_folder().to_path_buf(), files)]);
+        let outcome = compression::clear(&batch[0].0, &batch[0].1);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(outcome.cleared, if cfg!(windows) { 2 } else { 0 });
+
+        assert!(files_to_uncompress(&session, &mut done).is_empty(), "once");
+        assert!(done.contains(&handle.info_hash()));
+        session
+            .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+            .await
+            .unwrap();
+        files_to_uncompress(&session, &mut done);
+        assert!(done.is_empty(), "a re-added torrent starts over");
 
         session.stop().await;
     }
