@@ -70,7 +70,7 @@ notify-rust = "4"
 # Watch-folder cleanup walks the same tree librqbit's watcher does; using the
 # same crate keeps the traversal semantics (depth limit, no symlink following,
 # files only) identical to `librqbit::watch`.
-walkdir = "2"
+walkdir = "3"
 # Socket options for the listen-port probe. librqbit binds its real listener
 # with SO_REUSEADDR, so a probe without it is stricter than the bind it is
 # predicting and walks past ports librqbit could have used. Already in the
