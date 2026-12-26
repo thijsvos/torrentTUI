@@ -107,9 +107,17 @@ libc = "0.2"
 # Same job on Windows: `OpenProcess` + `GetExitCodeProcess` is the cheapest way
 # to ask whether a pid is still running. Without it a session killed from Task
 # Manager — the normal way to kill things on Windows — blocked the next launch
-# for the whole heartbeat window. Already in the lockfile via fs4.
+# for the whole heartbeat window. The file system and ioctl features are for
+# turning NTFS compression off on files being downloaded (#109). Already in the
+# lockfile via fs4.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "3"

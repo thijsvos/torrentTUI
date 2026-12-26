@@ -250,6 +250,11 @@ Good to know:
   Deleting it with `[K]eep files` cleans them up: every unticked file that
   is not complete goes, along with any folder that leaves empty. A complete
   one stays.
+- On Windows, files are downloaded uncompressed even into an NTFS-compressed
+  folder. Windows charges what is written to a compressed file against free
+  space twice, and most torrents hold video, audio or archives, which do not
+  compress anyway. The folder stays compressed for everything else, and a file
+  that is already complete is left as it is.
 - `A` works on a search result too: choose its files and folder, and `Enter`
   takes you back to the results.
 - The recent folders (the last ten) are kept in `recent_folders.json` next to
