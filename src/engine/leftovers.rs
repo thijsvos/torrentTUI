@@ -31,7 +31,8 @@ pub struct Leftovers {
     pub files: Vec<PathBuf>,
 }
 
-/// One file of a torrent as far as the leftover rule cares.
+/// One file of a torrent as far as the leftover rule and
+/// [`compression`](super::compression) care.
 #[derive(Debug, Clone, Copy)]
 pub struct FileFacts {
     pub len: u64,
